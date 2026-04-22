@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dratewka the Shoemaker</title>
+  </head>
+  <style>
+    body {
+      background-color: #1a1a1a;
+      display: flex;
+      justify-content: center;
+      font-family: monospace;
+      color: #b8ff40;
+    }
+
+    #game-area {
+      width: 700px;
+      background-color: #111;
+      padding: 16px;
+      position: relative;
+    }
+
+    #zdj-row {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+
+    #zdj img {
+      width: 160px;
+      background-color: #b8ff40;
+    }
+
+    #impek {
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #ffdd55;
+      font-family: monospace;
+      font-size: 1rem;
+    }
+
+    #kompas {
+      mix-blend-mode: screen;
+      position: relative;
+      width: 192px;
+      height: 90px;
+      background-image: url("img/kompas.bmp");
+      background-size: contain;
+      background-repeat: no-repeat;
+    }
+
+    #kompas span {
+      position: absolute;
+      font-size: 0.7rem;
+      color: transparent;
+    }
+
+    #kN { top: 0;    left: 90px; }
+    #kS { bottom: 0; left: 90px; }
+    #kE { right: 0;  top: 36px;  }
+    #kW { left: 0;   top: 36px;  }
+  </style>
+  <body>
+    <div id="game-area">
+
+      <!-- Ekrany intro - przykrywają grę na starcie, znikają po przejściu wszystkich -->
+      <div id="intro" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #111; padding: 16px; display: block; z-index: 10;">
+        <div id="intro-text"></div>
+      </div>
+
+      <h1 id="loc"></h1>       <!-- nazwa lokacji -->
+      <div id="zdj-row">
+        <div id="zdj"></div>   <!-- obrazek lokacji -->
+        <div id="kompas">
+          <!-- litery kompasu - kolor zielony gdy można iść, przezroczysty gdy nie -->
+          <span id="kN">N</span>
+          <span id="kE">E</span>
+          <span id="kS">S</span>
+          <span id="kW">W</span>
+        </div>
+      </div>
+      <h1 id="where"></h1>    <!-- "You can go..." -->
+      <h1 id="see"></h1>      <!-- "You see..." -->
+      <h1 id="hold"></h1>     <!-- "You are carrying..." -->
+      <h1 id="txt"></h1>      <!-- komunikaty akcji -->
+
+      <!-- Overlay dla V (vocabulary), G (gossips) - przykrywa grę, zamykany dowolnym klawiszem -->
+      <div id="overlay" style="display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #111; padding: 16px; z-index: 10;">
+        <div id="overlay-text"></div>
+      </div>
+
+      <span>What now? </span>
+      <input type="text" id="impek" autofocus value="" autocomplete="off" />
+    </div>
+
+    <script type="module">
+      import Location from "./classed.js";
+      import { locations, items } from "./const.js";
+
+      // === SELEKTORY DOM ===
+      let zdj         = document.querySelector("#zdj");
+      let loc         = document.querySelector("#loc");
+      let where       = document.querySelector("#where");
+      let see         = document.querySelector("#see");
+      let imput       = document.querySelector("#impek");
+      let txt         = document.querySelector("#txt");
+      let hold        = document.querySelector("#hold");
+      let overlay     = document.querySelector("#overlay");
+      let overlayText = document.querySelector("#overlay-text");
+      let kN          = document.querySelector("#kN");
+      let kE          = document.querySelector("#kE");
+      let kS          = document.querySelector("#kS");
+      let kW          = document.querySelector("#kW");
+
+      // === STAN GRY ===
+      let current   = { i: 4, j: 7 };  // startowa lokacja l47 - frontyard
+      let inventory = null;             // przedmiot w rękach lub null
+
+      // === HANDLER KLAWIATURY - obsługa komend gracza ===
+      imput.addEventListener("keydown", function (e) {
+        imput.value = imput.value.toUpperCase();
+        if (e.key === "Enter") {
+          let currentLoc = locations["l" + current.i + current.j];
+
+          // --- RUCH ---
+          if (imput.value == "N" || imput.value == "NORTH") {
+            if (currentLoc.canN) current.i--;
+            imput.value = "";
+          } else if (imput.value == "E" || imput.value == "EAST") {
+            if (currentLoc.canE) current.j++;
+            imput.value = "";
+          } else if (imput.value == "S" || imput.value == "SOUTH") {
+            if (currentLoc.canS) current.i++;
+            imput.value = "";
+          } else if (imput.value == "W" || imput.value == "WEST") {
+            if (currentLoc.canW) current.j--;
+            imput.value = "";
+
+          } else {
+            let parts = imput.value.split(" ");
+            let cmd   = parts[0];  // komenda np. "T", "TAKE"
+            let arg   = parts[1];  // argument np. "KEY"
+            let key   = "l" + current.i + current.j;  // klucz aktualnej lokacji
+
+            // --- TAKE - podniesienie przedmiotu ---
+            if (cmd == "T" || cmd == "TAKE") {
+              if (!arg) {
+                txt.textContent = "Take what?";
+                imput.value = "";
+                render();
+                return;
+              }
+              // szukamy przedmiotu o podanej nazwie na aktualnej lokacji
+              let found = null;
+              for (let id in items) {
+                if (items[id].name == arg && items[id].location == key) {
+                  found = items[id];
+                  break;
+                }
+              }
+              if (!found) {
+                txt.textContent = "There isn't anything like that here";
+              } else if (found.interactive == 0) {
+                // przedmiot z flagą 0 - nie można podnieść
+                txt.textContent = "You can't carry it";
+              } else if (inventory != null) {
+                // można nieść tylko jeden przedmiot
+                txt.textContent = "You are carrying something";
+              } else {
+                inventory = found;
+                found.location = "inventory";
+                txt.textContent = "You are taking " + found.nameInSentence;
+              }
+
+            // --- DROP - odłożenie przedmiotu ---
+            } else if (cmd == "D" || cmd == "DROP") {
+              if (inventory == null) {
+                txt.textContent = "You are not carrying anything";
+              } else if (arg && inventory.name != arg) {
+                txt.textContent = "You are not carrying it";
+              } else {
+                // max 3 przedmioty z interactive=1 na jednej lokacji
+                let count = 0;
+                for (let id in items) {
+                  if (items[id].location == key && items[id].interactive == 1) count++;
+                }
+                if (count >= 3) {
+                  txt.textContent = "You can't store any more here";
+                } else {
+                  txt.textContent = "You are about to drop " + inventory.nameInSentence;
+                  inventory.location = key;
+                  inventory = null;
+                }
+              }
+
+            // --- VOCABULARY - ekran pomocy z listą komend ---
+            } else if (cmd == "V" || cmd == "VOCABULARY") {
+              overlayText.innerHTML =
+                "NORTH or N, SOUTH or S<br>WEST or W, EAST or E<br>TAKE (object) or T (object)<br>DROP (object) or D (object)<br>USE (object) or U (object)<br>GOSSIPS or G, VOCABULARY or V";
+              overlay.style.display = "block";
+              imput.value = "";
+              return;
+
+            // --- GOSSIPS - plotki o mieszkańcach miasta ---
+            } else if (cmd == "G" || cmd == "GOSSIPS") {
+              overlayText.innerHTML =
+                "The woodcutter lost his home key...<br>The butcher likes fruit... The cooper<br>is greedy... Dratewka plans to make a<br>poisoned bait for the dragon... The<br>tavern owner is buying food from the<br>pickers... Making a rag from a bag...";
+              overlay.style.display = "block";
+              imput.value = "";
+              return;
+
+            } else {
+              txt.textContent = "";
+            }
+            imput.value = "";
+          }
+          render();
+        }
+      });
+
+      // === RENDER - odświeża cały widok gry ===
+      function render() {
+        // "You are carrying"
+        hold.textContent = inventory
+          ? "You are carrying " + inventory.nameInSentence
+          : "You are carrying nothing";
+
+        // "You see" - przedmioty leżące na tej lokacji
+        let key = "l" + current.i + current.j;
+        let visible = [];
+        for (let id in items) {
+          if (items[id].location == key) visible.push(items[id].nameInSentence);
+        }
+        see.textContent = "You see " + (visible.length ? visible.join(", ") : "nothing");
+
+        // nazwa lokacji i obrazek
+        let currentLoc = locations[key];
+        loc.textContent = currentLoc.text;
+        let imgSrc = Array.isArray(currentLoc.img) ? currentLoc.img[0] : currentLoc.img;
+        zdj.innerHTML = `<img src="${imgSrc}">`;
+
+        // kompas - świecą tylko dostępne kierunki
+        let dirs = [];
+        if (currentLoc.canN) { dirs.push("NORTH"); kN.style.color = "#b8ff40"; } else { kN.style.color = "transparent"; }
+        if (currentLoc.canE) { dirs.push("EAST");  kE.style.color = "#b8ff40"; } else { kE.style.color = "transparent"; }
+        if (currentLoc.canS) { dirs.push("SOUTH"); kS.style.color = "#b8ff40"; } else { kS.style.color = "transparent"; }
+        if (currentLoc.canW) { dirs.push("WEST");  kW.style.color = "#b8ff40"; } else { kW.style.color = "transparent"; }
+        where.textContent = "You can go " + dirs.join(", ");
+      }
+
+      // === INTRO - trzy ekrany przed grą ===
+      let hejnal = new Audio("img/hejnal.mp3");  // hejnał grający podczas intro
+      let introStep = 0;
+      let introScreens = [
+        `<img src="img/czołówka.jpg" style="width:100%">`,
+        `<img src="img/opis_A.jpg"   style="width:100%">`,
+        `<img src="img/opis_B.jpg"   style="width:100%">`,
+      ];
+
+      let intro     = document.querySelector("#intro");
+      let introText = document.querySelector("#intro-text");
+
+      function showIntro() {
+        if (introStep < introScreens.length) {
+          introText.innerHTML = introScreens[introStep];
+          intro.style.display = "block";
+        } else {
+          // koniec intro - startujemy grę
+          intro.style.display = "none";
+          hejnal.pause();
+          hejnal.currentTime = 0;
+          imput.focus();
+        }
+      }
+
+      showIntro();
+      render();
+
+      // focus zawsze wraca na input po kliknięciu
+      document.addEventListener("click", () => imput.focus());
+
+      // obsługa klawiszy globalnie - zamykanie intro i overlay
+      document.addEventListener("keydown", function (e) {
+        if (intro.style.display == "block") {
+          if (introStep == 0) hejnal.play();  // hejnał startuje przy pierwszej interakcji
+          introStep++;
+          showIntro();
+          e.stopPropagation();  // blokuje dalsze propagowanie do głównego handlera
+          return;
+        }
+        if (overlay.style.display == "block") {
+          overlay.style.display = "none";
+          e.stopPropagation();
+          imput.focus();
+        }
+      }, true);
+    </script>
+  </body>
+</html>
